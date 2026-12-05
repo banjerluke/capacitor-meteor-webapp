@@ -61,12 +61,12 @@ public enum HotCodePushError: Error, LocalizedError {
             return "Capacitor bridge is not available"
         case .initializationFailed(let reason):
             return "Failed to initialize: \(reason)"
-        case .bundleOrganizationFailed(let reason, _):
-            return "Failed to organize bundle: \(reason)"
+        case .bundleOrganizationFailed(let reason, let underlyingError):
+            return "Failed to organize bundle: \(errorMessageWithReason(reason, underlyingError: underlyingError))"
         case .webViewUnavailable:
             return "WebView is not available"
-        case .downloadFailed(let reason, _):
-            return "Download failed: \(reason)"
+        case .downloadFailed(let reason, let underlyingError):
+            return "Download failed: \(errorMessageWithReason(reason, underlyingError: underlyingError))"
         }
     }
 
