@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -60,6 +62,13 @@ final class AssetManifest {
                     "Asset manifest does not have a version"
                 );
             }
+            // The version names the bundle's directory under the versions directory
+            if (!isValidVersion(version)) {
+                throw new WebAppError(
+                    WebAppError.Type.INVALID_ASSET_MANIFEST,
+                    "Asset manifest has an invalid version: " + version
+                );
+            }
 
             JSONObject compatibility = json.optJSONObject("cordovaCompatibilityVersions");
             if (compatibility == null) {
@@ -98,6 +107,15 @@ final class AssetManifest {
                 String sourceMapFilePath = entryJson.optString("sourceMap", null);
                 String sourceMapUrlPath = entryJson.optString("sourceMapUrl", null);
 
+                for (String path : new String[] { filePath, sourceMapFilePath }) {
+                    if (path != null && !isValidFilePath(path)) {
+                        throw new WebAppError(
+                            WebAppError.Type.INVALID_ASSET_MANIFEST,
+                            "Asset manifest contains an invalid file path: " + path
+                        );
+                    }
+                }
+
                 parsedEntries.add(
                     new Entry(
                         filePath,
@@ -118,5 +136,55 @@ final class AssetManifest {
                 e
             );
         }
+    }
+
+    /** Rejects empty, absolute, NUL, or traversal paths, including percent-encoded forms. */
+    static boolean isValidFilePath(String filePath) {
+        return isSafeRelativePath(filePath) && isSafeRelativePath(percentDecode(filePath));
+    }
+
+    /** Requires one directory name that is not one of the manager's working directories. */
+    static boolean isValidVersion(String version) {
+        return !version.isEmpty()
+            && !version.equals(".")
+            && !version.equals("..")
+            && !version.contains("/")
+            && version.indexOf(0) == -1
+            && !version.equals("Downloading")
+            && !version.equals("PartialDownload");
+    }
+
+    private static boolean isSafeRelativePath(String path) {
+        if (path.isEmpty() || path.startsWith("/") || path.indexOf(0) != -1) {
+            return false;
+        }
+        for (String segment : path.split("/", -1)) {
+            if (segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Decodes valid %XX escapes and leaves malformed ones literal, like android.net.Uri.decode,
+     * which local JUnit tests can't call.
+     */
+    private static String percentDecode(String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream decoded = new ByteArrayOutputStream(bytes.length);
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] == '%' && i + 2 < bytes.length) {
+                int high = Character.digit(bytes[i + 1], 16);
+                int low = Character.digit(bytes[i + 2], 16);
+                if (high >= 0 && low >= 0) {
+                    decoded.write((high << 4) | low);
+                    i += 2;
+                    continue;
+                }
+            }
+            decoded.write(bytes[i]);
+        }
+        return new String(decoded.toByteArray(), StandardCharsets.UTF_8);
     }
 }

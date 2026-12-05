@@ -244,6 +244,28 @@ final class AssetBundleManagerErrorTests: XCTestCase {
             "Error should mention non-success status: \(message)")
     }
 
+    func testInvalidManifestVersion_failsBeforeCreatingDownloadDirectory() throws {
+        let builder = TestBundleBuilder(
+            version: "..", appId: appId, rootUrl: rootUrl, compatibility: compatibility)
+            .addAsset("app/main.js", type: "js", content: "console.log('version');")
+
+        let error = try XCTUnwrap(try runExpectingError(routes: builder.buildRoutes(basePath: basePath)))
+        XCTAssertTrue(String(describing: error).contains("invalid version"), "\(error)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent("Downloading").path))
+    }
+
+    func testTraversalAssetPath_failsBeforeWritingOutsideBundle() throws {
+        let builder = TestBundleBuilder(
+            version: "v-traversal", appId: appId, rootUrl: rootUrl, compatibility: compatibility)
+            .addAsset("../escape.js", type: "js", content: "console.log('escaped');")
+
+        let error = try XCTUnwrap(try runExpectingError(routes: builder.buildRoutes(basePath: basePath)))
+        XCTAssertTrue(String(describing: error).contains("invalid file path"), "\(error)")
+        // Downloading/../escape.js would land directly in the versions directory
+        XCTAssertFalse(FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent("escape.js").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent("Downloading").path))
+    }
+
     func testMissingSourceMap_doesNotFail() throws {
         let version = "v-missing-map"
         let builder = TestBundleBuilder(

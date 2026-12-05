@@ -100,7 +100,7 @@ sequenceDiagram
 
 ### The Key Steps
 
-**1. Check for updates.** The plugin fetches `manifest.json` from `{ROOT_URL}/__cordova/manifest.json`. This is the same endpoint Meteor's Cordova integration has always used -- the plugin doesn't introduce any new server-side requirements.
+**1. Check for updates.** The plugin fetches `manifest.json` from `{ROOT_URL}/__cordova/manifest.json`. This is the same endpoint Meteor's Cordova integration has always used -- the plugin doesn't introduce any new server-side requirements. The plugin rejects a manifest whose `version` isn't one safe directory name (empty, `.`, `..`, `/`, NUL, `Downloading`, or `PartialDownload`) or whose asset or source map paths are empty, absolute, contain NUL, or have a `..` segment (Android also checks the percent-decoded form), matching cordova-plugin-meteor-webapp 2.0.5 (Meteor 3.6.1).
 
 **2. Decide whether to download.** Before downloading, the plugin checks:
 - Is this the same version we're already running or already downloaded? Skip.

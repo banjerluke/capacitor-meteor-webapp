@@ -1,8 +1,10 @@
 package com.banjerluke.capacitormeteorwebapp;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -84,11 +86,99 @@ public class AssetManifestTest {
         assertInvalidManifest(manifestJson);
     }
 
+    @Test
+    public void acceptsMeteorStyleVersionsAndPaths() {
+        for (String version : new String[] { "a1b2c3d4e5f6", "v-1.2.3", "..hidden", "Downloading2" }) {
+            assertTrue(version, AssetManifest.isValidVersion(version));
+        }
+        for (String path : new String[] {
+            "app/app.js",
+            "packages/meteor.js",
+            "app/some file.png",
+            "app/100%.png",
+            "app/..hidden/x.js",
+            "app/a..b.js",
+            "app/%2e%2e.js",
+        }) {
+            assertTrue(path, AssetManifest.isValidFilePath(path));
+        }
+    }
+
+    @Test
+    public void rejectsVersionsThatAreNotOneSafeDirectoryName() {
+        for (String version : new String[] {
+            "",
+            ".",
+            "..",
+            "/",
+            "a/b",
+            "../x",
+            "/abs",
+            "v1\u0000",
+            "Downloading",
+            "PartialDownload",
+        }) {
+            assertFalse(version, AssetManifest.isValidVersion(version));
+            assertInvalidManifest(manifestWithVersion(version), "invalid version");
+        }
+    }
+
+    @Test
+    public void rejectsTraversalAbsoluteAndNulPathsIncludingEncodedForms() {
+        for (String path : new String[] {
+            "",
+            "/etc/passwd",
+            "..",
+            "../x",
+            "app/../../x",
+            "app/..",
+            "app\u0000.js",
+            "%2e%2e/x",
+            "%2E%2E/x",
+            ".%2e/x",
+            "app%2f..%2f..%2fx",
+            "%2fetc/passwd",
+            "app%00.js",
+            "%2e%2e/%zz",
+        }) {
+            assertFalse(path, AssetManifest.isValidFilePath(path));
+        }
+    }
+
+    @Test
+    public void throwsOnInvalidAssetOrSourceMapPath() {
+        assertInvalidManifest(manifestWithEntry("../escape.js", null), "invalid file path");
+        assertInvalidManifest(manifestWithEntry("%2e%2e/escape.js", null), "invalid file path");
+        assertInvalidManifest(manifestWithEntry("app/main.js", "/abs/main.js.map"), "invalid file path");
+        assertInvalidManifest(manifestWithEntry("app/main.js", "app/../../main.js.map"), "invalid file path");
+    }
+
+    private static String manifestWithVersion(String version) {
+        return "{\"version\":" + JSONObject.quote(version)
+            + ",\"cordovaCompatibilityVersions\":{\"android\":\"android-1\"},\"manifest\":[]}";
+    }
+
+    private static String manifestWithEntry(String path, String sourceMap) {
+        String sourceMapField = sourceMap == null ? "" : ",\"sourceMap\":" + JSONObject.quote(sourceMap);
+        return "{\"version\":\"v1\",\"cordovaCompatibilityVersions\":{\"android\":\"android-1\"},\"manifest\":["
+            + "{\"where\":\"client\",\"path\":" + JSONObject.quote(path)
+            + ",\"url\":\"/main.js\",\"type\":\"js\",\"cacheable\":true"
+            + sourceMapField
+            + "}]}";
+    }
+
     private static void assertInvalidManifest(String manifestJson) {
+        assertInvalidManifest(manifestJson, null);
+    }
+
+    private static void assertInvalidManifest(String manifestJson, String messageFragment) {
         try {
             new AssetManifest(manifestJson);
         } catch (WebAppError error) {
             assertEquals(WebAppError.Type.INVALID_ASSET_MANIFEST, error.getType());
+            if (messageFragment != null) {
+                assertTrue(error.getMessage(), error.getMessage().contains(messageFragment));
+            }
             return;
         }
 

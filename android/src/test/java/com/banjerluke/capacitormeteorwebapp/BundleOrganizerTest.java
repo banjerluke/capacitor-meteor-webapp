@@ -56,7 +56,7 @@ public class BundleOrganizerTest {
 
     @Test
     public void validateBundleDetectsTraversal() throws Exception {
-        String manifest = manifestForEntry("../bad.js", "/../bad.js", "0123456789012345678901234567890123456789");
+        String manifest = manifestForEntry("bad.js", "/../bad.js", "0123456789012345678901234567890123456789");
 
         Map<String, byte[]> files = new HashMap<>();
         files.put("program.json", manifest.getBytes(StandardCharsets.UTF_8));

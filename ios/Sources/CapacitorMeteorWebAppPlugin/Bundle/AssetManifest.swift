@@ -25,6 +25,19 @@ struct AssetManifest {
     let cordovaCompatibilityVersion: String
     var entries: [Entry]
 
+    /// Rejects empty, absolute, NUL, or traversal paths. File URL APIs append
+    /// manifest paths literally, so percent-encoded segments stay inside the bundle.
+    static func isValidFilePath(_ filePath: String) -> Bool {
+        return !filePath.isEmpty && !filePath.hasPrefix("/") && !filePath.contains("\0")
+            && !filePath.components(separatedBy: "/").contains("..")
+    }
+
+    /// Requires one directory name that is not one of the manager's working directories.
+    static func isValidVersion(_ version: String) -> Bool {
+        return !version.isEmpty && version != "." && version != ".." && !version.contains("/")
+            && !version.contains("\0") && version != "Downloading" && version != "PartialDownload"
+    }
+
     init(fileURL: URL) throws {
         try self.init(data: try Data(contentsOf: fileURL, options: []))
     }
@@ -46,6 +59,12 @@ struct AssetManifest {
         guard let version = JSON["version"] as? String else {
             throw WebAppError.invalidAssetManifest(
                 reason: "Asset manifest does not have a version", underlyingError: nil)
+        }
+
+        // The version names the bundle's directory under the versions and serving directories
+        guard AssetManifest.isValidVersion(version) else {
+            throw WebAppError.invalidAssetManifest(
+                reason: "Asset manifest has an invalid version: \(version)", underlyingError: nil)
         }
 
         self.version = version
@@ -71,6 +90,11 @@ struct AssetManifest {
                 let hash = entryJSON["hash"] as? String
                 let sourceMapPath = entryJSON["sourceMap"] as? String
                 let sourceMapURLPath = entryJSON["sourceMapUrl"] as? String
+
+                for path in [filePath, sourceMapPath].compactMap({ $0 }) where !AssetManifest.isValidFilePath(path) {
+                    throw WebAppError.invalidAssetManifest(
+                        reason: "Asset manifest contains an invalid file path: \(path)", underlyingError: nil)
+                }
 
                 let entry = Entry(
                     filePath: filePath, URLPath: URLPath,

@@ -110,12 +110,13 @@ final class AssetBundleManagerCleanupTests: XCTestCase {
             version: "v-valid",
             directory: versionsDir.appendingPathComponent("v-valid"),
             parent: initial)
+        // Work directories hold ordinary bundles; discovery must skip them by name
         _ = try createBundle(
-            version: "PartialDownload",
+            version: "v-partial",
             directory: versionsDir.appendingPathComponent("PartialDownload"),
             parent: initial)
         _ = try createBundle(
-            version: "Downloading",
+            version: "v-downloading",
             directory: versionsDir.appendingPathComponent("Downloading"),
             parent: initial)
 

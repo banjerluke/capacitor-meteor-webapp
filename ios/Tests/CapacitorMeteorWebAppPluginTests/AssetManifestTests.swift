@@ -172,4 +172,67 @@ final class AssetManifestTests: XCTestCase {
         XCTAssertNil(entry.sourceMapPath)
         XCTAssertNil(entry.sourceMapURLPath)
     }
+
+    // MARK: - Version and path validation
+
+    private func manifestData(version: String = "v1", entry: [String: Any]? = nil) throws -> Data {
+        let json: [String: Any] = [
+            "version": version,
+            "cordovaCompatibilityVersions": ["ios": "ios-1"],
+            "manifest": entry.map { [$0] } ?? []
+        ]
+        return try JSONSerialization.data(withJSONObject: json)
+    }
+
+    private func entry(path: String, sourceMap: String? = nil) -> [String: Any] {
+        var entry: [String: Any] = [
+            "where": "client", "path": path, "url": "/main.js", "type": "js", "cacheable": true
+        ]
+        entry["sourceMap"] = sourceMap
+        return entry
+    }
+
+    func testAcceptsMeteorStyleVersionsAndPaths() throws {
+        for version in ["a1b2c3d4e5f6", "v-1.2.3", "..hidden", "Downloading2"] {
+            XCTAssertTrue(AssetManifest.isValidVersion(version), version)
+            XCTAssertEqual(try AssetManifest(data: try manifestData(version: version)).version, version)
+        }
+        for path in [
+            "app/app.js", "packages/meteor.js", "app/some file.png", "app/100%.png",
+            "app/..hidden/x.js", "app/a..b.js", "%2e%2e/x.js"
+        ] {
+            XCTAssertTrue(AssetManifest.isValidFilePath(path), path)
+            XCTAssertEqual(try AssetManifest(data: try manifestData(entry: entry(path: path))).entries.count, 1)
+        }
+    }
+
+    func testPercentEncodedTraversalStaysInsideBundleDirectory() {
+        // File URL APIs append the path literally, so this names a directory called "%2e%2e"
+        let bundleURL = URL(fileURLWithPath: "/tmp/bundle", isDirectory: true)
+        let fileURL = bundleURL.appendingPathComponent("%2e%2e/escape.js").standardizedFileURL
+        XCTAssertEqual(fileURL.path, "/tmp/bundle/%2e%2e/escape.js")
+    }
+
+    func testRejectsVersionsThatAreNotOneSafeDirectoryName() throws {
+        for version in ["", ".", "..", "/", "a/b", "../x", "/abs", "v1\0", "Downloading", "PartialDownload"] {
+            XCTAssertFalse(AssetManifest.isValidVersion(version), version)
+            assertInvalidManifest(data: try manifestData(version: version), reasonContains: "invalid version")
+        }
+    }
+
+    func testRejectsTraversalAbsoluteAndNulPaths() throws {
+        for path in ["", "/etc/passwd", "..", "../x", "app/../../x", "app/..", "app\0.js"] {
+            XCTAssertFalse(AssetManifest.isValidFilePath(path), path)
+            assertInvalidManifest(
+                data: try manifestData(entry: entry(path: path)), reasonContains: "invalid file path")
+        }
+    }
+
+    func testRejectsInvalidSourceMapPath() throws {
+        for sourceMap in ["/abs/main.js.map", "app/../../main.js.map"] {
+            assertInvalidManifest(
+                data: try manifestData(entry: entry(path: "app/main.js", sourceMap: sourceMap)),
+                reasonContains: "invalid file path")
+        }
+    }
 }
