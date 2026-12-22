@@ -90,9 +90,10 @@ public protocol CapacitorBridge: AnyObject {
     /// Startup timer deadline while running in foreground
     private(set) var startupTimerDeadline: Date?
 
-    /// Remaining startup timeout while paused/backgrounded
+    /// Startup time left while waiting for first activation or a return from the background
     private var startupTimerRemainingInterval: TimeInterval?
 
+    /// The app's state when the main queue checks whether to start or resume the timer
     private let applicationState: @MainActor () -> UIApplication.State
 
     /// Directory for serving organized bundles
@@ -144,6 +145,7 @@ public protocol CapacitorBridge: AnyObject {
 
     /// Test-only initializer that bypasses Bundle.main resource discovery and
     /// allows deterministic lifecycle testing with injected dependencies.
+    /// Omit currentAssetBundle to select the bundle as the plugin does at launch.
     init(
         capacitorBridge: CapacitorBridge?,
         configuration: WebAppConfiguration,
@@ -454,9 +456,13 @@ public protocol CapacitorBridge: AnyObject {
      */
     public func startupDidComplete(completion: @escaping (Error?) -> Void) {
         logger.info("App startup completed for bundle \(self.currentAssetBundle.version)")
-        startupTimer?.stop()
-        startupTimerDeadline = nil
-        startupTimerRemainingInterval = nil
+        // Activation checks for a saved interval and arms the timer on the main queue.
+        // Queue the stop there too so it can't run between those two steps.
+        DispatchQueue.main.async {
+            self.startupTimer?.stop()
+            self.startupTimerDeadline = nil
+            self.startupTimerRemainingInterval = nil
+        }
 
         // If startup completed successfully, we consider a version good
         configuration.lastKnownGoodVersion = currentAssetBundle.version
@@ -701,11 +707,6 @@ public protocol CapacitorBridge: AnyObject {
     }
 
     @objc private func onApplicationDidBecomeActive() {
-        startStartupTimer(onlyIfPaused: true)
-    }
-
-    // Keep the public selector for hosts that forward foreground events themselves.
-    @objc public func onApplicationWillEnterForeground() {
         startStartupTimer(onlyIfPaused: true)
     }
 

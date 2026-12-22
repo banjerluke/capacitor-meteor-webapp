@@ -375,7 +375,7 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
             assetBundleManager: manager,
             currentAssetBundle: initial,
             servingDirectoryURL: servingDir,
-            startupTimeoutInterval: 0.2,
+            startupTimeoutInterval: 0.5,
             applicationState: { state })
 
         configuration.lastKnownGoodVersion = goodVersion
@@ -397,26 +397,24 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
 
         XCTAssertNil(reloadError)
         XCTAssertEqual(app.getCurrentVersion(), badVersion)
-        XCTAssertNotNil(app.startupTimerDeadline)
+        let deadline = try XCTUnwrap(app.startupTimerDeadline)
 
-        // Pause startup timer and wait longer than timeout while backgrounded.
+        // Use enough of the timeout to distinguish a resume from a fresh countdown.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let remaining = deadline.timeIntervalSinceNow
         state = .background
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        RunLoop.current.run(until: deadline.addingTimeInterval(0.15))
         XCTAssertEqual(
             app.getCurrentVersion(), badVersion,
             "Version should not be reverted while startup timer is paused in background")
 
-        // The main queue can run before UIKit finishes activating the app.
-        state = .inactive
-        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-        waitForStartupTimer()
-        XCTAssertNil(app.startupTimerDeadline)
-
         state = .active
+        let activatedAt = Date()
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         waitForStartupTimer()
-        _ = try XCTUnwrap(app.startupTimerDeadline)
+        let resumedDeadline = try XCTUnwrap(app.startupTimerDeadline)
+        XCTAssertEqual(resumedDeadline.timeIntervalSince(activatedAt), remaining, accuracy: 0.1)
         assertEventually("Expected app to revert to good version after activation") {
             app.getCurrentVersion() == goodVersion
         }
@@ -456,6 +454,31 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         waitForStartupTimer()
         XCTAssertNotNil(app.startupTimerDeadline)
+    }
+
+    func testStartupTimer_startupCompletesDuringActivation_leavesTimerStopped() throws {
+        weak var activatingApp: CapacitorMeteorWebApp?
+        let app = try launchWithUnconfirmedDownload {
+            guard let app = activatingApp else { return .inactive }
+
+            // Activation has checked for a saved interval but hasn't armed the timer yet.
+            // Let the plugin call finish on a background queue before activation continues.
+            let completed = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                app.startupDidComplete { error in
+                    XCTAssertNil(error)
+                    completed.signal()
+                }
+            }
+            XCTAssertEqual(completed.wait(timeout: .now() + 5), .success)
+            return .active
+        }
+
+        activatingApp = app
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        waitForStartupTimer()
+        XCTAssertEqual(configuration.lastKnownGoodVersion, app.getCurrentVersion())
+        XCTAssertNil(app.startupTimerDeadline)
     }
 
     func testStartupTimer_transientInactivityDoesNotStartOrRestartTimer() throws {

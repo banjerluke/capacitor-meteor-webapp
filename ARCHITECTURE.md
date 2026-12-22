@@ -248,7 +248,11 @@ After switching to a new version, the plugin starts a 30-second countdown. If yo
 2. **Reverts** to the last known good version, or the initial bundle if there isn't one
 3. **Reloads** the WebView with the fallback version
 
-Both platforms pause the countdown in the background so time spent with the WebView suspended doesn't count against startup. On iOS, the timer resumes with the time remaining when the app becomes active. If the plugin selects an unconfirmed download before the app is active at launch, the countdown starts on first activation. Brief interruptions that don't send the app to the background leave a running timer alone.
+Both platforms pause the countdown in the background so time spent with the WebView suspended doesn't count against startup.
+
+On iOS, the plugin can select an unconfirmed download before the app is active at cold launch. In that case, the countdown starts on first activation. When the app becomes active again after time in the background, the timer resumes with the time left when it paused. Brief interruptions that don't send the app to the background leave the iOS timer running.
+
+On Android, the countdown starts immediately at launch for an unconfirmed download, pauses on every `onPause` and resumes on `onResume`.
 
 ### App Store Update Detection
 
