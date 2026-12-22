@@ -351,9 +351,20 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         XCTAssertTrue(app.isUpdateAvailable())
     }
 
-    func testStartupTimer_pausesInBackgroundAndResumesOnForeground() throws {
+    private func waitForStartupTimer() {
+        // Let a queued lifecycle handler and any timer start it queues run
+        // before we change the simulated app state.
+        let done = expectation(description: "startup timer work finished")
+        DispatchQueue.main.async {
+            DispatchQueue.main.async { done.fulfill() }
+        }
+        wait(for: [done], timeout: 5)
+    }
+
+    func testStartupTimer_pausesInBackgroundAndResumesOnActivation() throws {
         let goodVersion = "v-good-bg"
         let badVersion = "v-bad-bg"
+        var state = UIApplication.State.active
 
         let initial = try createBundle(version: goodVersion, directory: initialDir)
         let manager = createManager(initial: initial)
@@ -364,7 +375,8 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
             assetBundleManager: manager,
             currentAssetBundle: initial,
             servingDirectoryURL: servingDir,
-            startupTimeoutInterval: 0.2)
+            startupTimeoutInterval: 0.2,
+            applicationState: { state })
 
         configuration.lastKnownGoodVersion = goodVersion
 
@@ -385,24 +397,87 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
 
         XCTAssertNil(reloadError)
         XCTAssertEqual(app.getCurrentVersion(), badVersion)
+        XCTAssertNotNil(app.startupTimerDeadline)
 
         // Pause startup timer and wait longer than timeout while backgrounded.
-        app.onApplicationDidEnterBackground()
+        state = .background
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         XCTAssertEqual(
             app.getCurrentVersion(), badVersion,
             "Version should not be reverted while startup timer is paused in background")
 
-        // Resume timer; app should revert after remaining interval elapses.
-        app.onApplicationWillEnterForeground()
+        // The main queue can run before UIKit finishes activating the app.
+        state = .inactive
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        waitForStartupTimer()
+        XCTAssertNil(app.startupTimerDeadline)
 
-        assertEventually("Expected app to revert to good version after foreground resume") {
+        state = .active
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        waitForStartupTimer()
+        _ = try XCTUnwrap(app.startupTimerDeadline)
+        assertEventually("Expected app to revert to good version after activation") {
             app.getCurrentVersion() == goodVersion
         }
         assertEventually("Expected second reload after revert") {
             bridge.reloadCount >= 2
         }
         XCTAssertTrue(configuration.versionsToRetry.contains(badVersion))
+    }
+
+    private func launchWithUnconfirmedDownload(
+        applicationState: @escaping @MainActor () -> UIApplication.State
+    ) throws -> CapacitorMeteorWebApp {
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        _ = try createBundle(
+            version: "v-downloaded", directory: versionsDir.appendingPathComponent("v-downloaded"),
+            parent: initial)
+        configuration.lastDownloadedVersion = "v-downloaded"
+        configuration.lastKnownGoodVersion = initial.version
+
+        let app = CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: createManager(initial: initial),
+            servingDirectoryURL: servingDir,
+            applicationState: applicationState)
+        waitForStartupTimer()
+        XCTAssertEqual(app.getCurrentVersion(), "v-downloaded")
+        return app
+    }
+
+    func testStartupTimer_unconfirmedDownloadAtColdLaunchWaitsForActivation() throws {
+        var state = UIApplication.State.inactive
+        let app = try launchWithUnconfirmedDownload { state }
+        XCTAssertNil(app.startupTimerDeadline)
+
+        state = .active
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        waitForStartupTimer()
+        XCTAssertNotNil(app.startupTimerDeadline)
+    }
+
+    func testStartupTimer_transientInactivityDoesNotStartOrRestartTimer() throws {
+        var state = UIApplication.State.active
+        let app = try launchWithUnconfirmedDownload { state }
+
+        func interruptAndReactivate() {
+            state = .inactive
+            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+            waitForStartupTimer()
+            state = .active
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            waitForStartupTimer()
+        }
+
+        let deadline = try XCTUnwrap(app.startupTimerDeadline)
+        interruptAndReactivate()
+        XCTAssertEqual(app.startupTimerDeadline, deadline)
+
+        app.startupDidComplete { error in XCTAssertNil(error) }
+        interruptAndReactivate()
+        XCTAssertNil(app.startupTimerDeadline)
     }
 
     func testStartupTimeout_revertsToLastKnownGoodVersionAndMarksRetry() throws {
