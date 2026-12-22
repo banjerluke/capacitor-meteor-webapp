@@ -103,7 +103,8 @@ sequenceDiagram
 **1. Check for updates.** The plugin fetches `manifest.json` from `{ROOT_URL}/__cordova/manifest.json`. This is the same endpoint Meteor's Cordova integration has always used -- the plugin doesn't introduce any new server-side requirements. The plugin rejects a manifest whose `version` isn't one safe directory name (empty, `.`, `..`, `/`, NUL, `Downloading`, or `PartialDownload`) or whose asset or source map paths are empty, absolute, contain NUL, or have a `..` segment (Android also checks the percent-decoded form), matching cordova-plugin-meteor-webapp 2.0.5 (Meteor 3.6.1).
 
 **2. Decide whether to download.** Before downloading, the plugin checks:
-- Is this the same version we're already running or already downloaded? Skip.
+- Is this the version we're running? Skip it.
+- Is this the pending version? Fire `updateAvailable` again and skip the download.
 - Is this version blacklisted (previously failed to start)? Skip.
 - Has the `cordovaCompatibilityVersion` changed? Skip. (This version string changes when native plugin versions change, indicating the web code may be incompatible with the installed native code.)
 
@@ -115,7 +116,7 @@ sequenceDiagram
 
 **6. Activate.** When `reload()` is called, the plugin organizes the pending bundle into a serving directory, points Capacitor's WebView at it, and reloads. A startup timer begins.
 
-**7. Confirm or roll back.** Your app must call `startupDidComplete()` before the timer expires (30 seconds by default). If it does, the version is marked as "last known good" and old bundles are cleaned up. If it doesn't -- the plugin rolls back automatically.
+**7. Confirm or roll back.** Your app must call `startupDidComplete()` before the timer expires (30 seconds by default). If it does, the plugin marks the version as "last known good" and removes all downloaded bundles except the current and pending ones. On iOS, it also keeps the bundle that just reported startup. If the timer expires first, the plugin rolls back automatically.
 
 ## The Asset Bundle System
 
@@ -224,10 +225,20 @@ All version state is persisted across app launches (iOS: `UserDefaults`, Android
 | Key | Purpose |
 |---|---|
 | `lastSeenInitialVersion` | Detects app store updates -- if the bundled version changes, all downloaded versions and state are wiped |
-| `lastDownloadedVersion` | The version to boot into on next cold start |
+| `lastDownloadedVersion` | The version to boot on the next cold start, including the initial version if the server rolled back to it. A missing or unusable download falls back to the last known good version, then the initial bundle |
 | `lastKnownGoodVersion` | The last version where `startupDidComplete()` was called |
 | `blacklistedVersions` | Versions that failed startup twice and should never be downloaded again |
 | `versionsToRetry` | Versions that failed once -- they get one more chance before blacklisting |
+
+### Pending Bundles and Page Reloads
+
+A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, cleanup keeps both the current and the pending bundle. On iOS, cleanup also keeps the bundle that reported startup, even if a switch made another bundle current before cleanup ran.
+
+If `checkForUpdates()` finds the pending version on the server, the plugin fires `updateAvailable` again without another download. The shim passes that event to Meteor's `onNewVersionReady` callback, so the new page can switch even though it missed the original event. A check that finds the current version fires no event.
+
+The plugin lists downloaded bundles on disk only at a cold start, so a bundle can stay listed after its files disappear. To decide whether a downloaded bundle is still present, the plugin checks only that `index.html` is a regular file. A bundle missing other files still counts as present.
+
+If a pending bundle fails this check, `isUpdateAvailable()` returns false and `reload()` rejects as if nothing were pending. When the server offers a pending or previously downloaded version that fails the check, the plugin downloads it again. Update checks always skip the current version. During a download, the plugin reuses a cached asset only if that asset's file exists. Cleanup forgets a bundle whose directory is already gone.
 
 ### The Startup Timer
 
@@ -252,7 +263,7 @@ Each asset manifest includes a `cordovaCompatibilityVersion` (one per platform).
 ### Efficient Downloads
 
 The downloader only fetches assets that:
-- Are new or changed (not present in any cached bundle with matching hash)
+- Are new or changed (not present, with a matching hash, in any cached bundle whose copy of the file is still on disk)
 - Aren't already being downloaded
 - Aren't source maps that 404'd (gracefully skipped)
 
@@ -302,7 +313,7 @@ interface CapacitorMeteorWebAppPlugin {
   // Activate the pending update: reorganize bundle, switch base path, reload WebView.
   reload(): Promise<void>;
 
-  // Fired when a new version has been downloaded and is ready to activate.
+  // Fired when a version is ready to activate and again when an update check finds it pending.
   addListener(event: 'updateAvailable', cb: (e: { version: string }) => void);
 
   // Fired on download failures, version incompatibilities, etc.
@@ -365,5 +376,6 @@ The iOS (Swift) and Android (Java) implementations are closely aligned and share
 - **Storage locations**: iOS uses `Library/NoCloud/` (excluded from iCloud backup); Android uses `context.getFilesDir()`
 - **Persistence**: iOS uses `UserDefaults`; Android uses `SharedPreferences`
 - **Networking**: iOS uses `URLSession`; Android uses `HttpURLConnection`
+- **Startup cleanup** on Android decides which bundles to keep before the queued deletion runs. A download that finishes in between can still be deleted, but the disk checks let the plugin download it again at the next update check.
 - **Lifecycle**: both platforms pause/resume the startup timer across background/foreground transitions (iOS via `didEnterBackground`/`willEnterForeground`, Android via `onPause`/`onResume`)
 - **Manifest compatibility key**: iOS reads `cordovaCompatibilityVersions.ios`; Android reads `cordovaCompatibilityVersions.android` -- as expected, since native plugin versions differ per platform

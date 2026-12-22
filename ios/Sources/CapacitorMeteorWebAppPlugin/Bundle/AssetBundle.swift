@@ -167,6 +167,12 @@ final class AssetBundle {
         return runtimeConfig?.rootURL
     }
 
+    /// Whether the index.html that serving this bundle requires is still a regular file. A downloaded
+    /// bundle loses it when its directory is removed, while references to the bundle live on.
+    var isServable: Bool {
+        return indexFile?.fileURL.isRegularFile == true
+    }
+
     func didMoveToDirectoryAtURL(_ directoryURL: URL) {
         self.directoryURL = directoryURL
     }

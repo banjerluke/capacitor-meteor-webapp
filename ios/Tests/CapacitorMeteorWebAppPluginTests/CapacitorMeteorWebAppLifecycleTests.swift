@@ -121,6 +121,130 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         }
     }
 
+    func testStartupDidComplete_withoutSwitch_keepsPendingBundle() throws {
+        let old = "v-old"
+        let current = "v-current"
+        let pending = "v-pending"
+
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        for version in [old, current, pending] {
+            _ = try createBundle(
+                version: version, directory: versionsDir.appendingPathComponent(version), parent: initial)
+        }
+
+        // The page reloaded on the current bundle while another was pending, and reports startup.
+        let manager = createManager(initial: initial)
+        let app = CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: manager,
+            currentAssetBundle: try XCTUnwrap(manager.downloadedAssetBundleWithVersion(current)),
+            pendingAssetBundle: try XCTUnwrap(manager.downloadedAssetBundleWithVersion(pending)),
+            servingDirectoryURL: servingDir)
+
+        let callback = expectation(description: "startup callback")
+        app.startupDidComplete { _ in callback.fulfill() }
+        wait(for: [callback], timeout: 5)
+
+        assertEventually("Expected the superseded bundle to be removed") {
+            !FileManager.default.fileExists(atPath: self.versionsDir.appendingPathComponent(old).path)
+        }
+        // Waits out the rest of the cleanup, which holds the manager's queue.
+        _ = manager.downloadedAssetBundleWithVersion(pending)
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent(current).path))
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent(pending).path),
+            "Startup without a switch should keep the pending bundle")
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
+    func testStartupDidComplete_downloadFinishesBeforeCleanup_keepsNewPendingBundle() throws {
+        let old = "v-old"
+        let version = "v-finishing"
+        _ = try createBundle(version: old, directory: versionsDir.appendingPathComponent(old))
+        let app = try createAppWithUpdate(version: version)
+        let manager = try XCTUnwrap(app.assetBundleManager)
+        XCTAssertNotNil(manager.downloadedAssetBundleWithVersion(old))
+
+        // The manager holds its queue until the delegate returns. Schedule cleanup now,
+        // then let the app learn of the download before cleanup can take the queue.
+        let delegate = TestManagerDelegate()
+        manager.delegate = delegate
+        delegate.onFinish = { bundle in
+            app.startupDidComplete { error in XCTAssertNil(error) }
+            app.assetBundleManager(manager, didFinishDownloadingBundle: bundle)
+        }
+        withExtendedLifetime(delegate) {
+            checkForUpdates(app, expecting: version)
+        }
+
+        // The lookup takes the same queue, so once the old bundle is gone cleanup has finished.
+        assertEventually("Expected cleanup to remove the old bundle") {
+            manager.downloadedAssetBundleWithVersion(old) == nil
+        }
+        XCTAssertNotNil(manager.downloadedAssetBundleWithVersion(version))
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
+    private func createAppWithUpdate(version: String) throws -> CapacitorMeteorWebApp {
+        MockURLProtocol.routes = TestBundleBuilder(
+            version: version, appId: appId, rootUrl: rootUrl, compatibility: compatibility)
+            .addAsset("app/main.js", type: "js", content: "console.log('\(version)');")
+            .buildRoutes(basePath: "/__cordova")
+
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        return CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: createManager(initial: initial),
+            currentAssetBundle: initial,
+            servingDirectoryURL: servingDir)
+    }
+
+    private func checkForUpdates(_ app: CapacitorMeteorWebApp, expecting version: String) {
+        let update = expectation(forNotification: .meteorWebappUpdateAvailable, object: nil) { note in
+            note.userInfo?["version"] as? String == version
+        }
+        app.checkForUpdates { error in XCTAssertNil(error) }
+        wait(for: [update], timeout: 5)
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
+    func testCheckForUpdates_pendingVersionPostsUpdateAvailableAgainWithoutDownloading() throws {
+        let version = "v-pending"
+        let app = try createAppWithUpdate(version: version)
+        checkForUpdates(app, expecting: version)
+        let requestCount = MockURLProtocol.requestedPaths.count
+
+        checkForUpdates(app, expecting: version)
+        XCTAssertEqual(Array(MockURLProtocol.requestedPaths.dropFirst(requestCount)), ["/__cordova/manifest.json"])
+    }
+
+    func testPendingBundleWhoseFilesAreGone_isNotAvailableAndIsDownloadedAgain() throws {
+        let pendingVersion = "v-gone"
+        let pendingIndex = versionsDir.appendingPathComponent(pendingVersion)
+            .appendingPathComponent("index.html")
+        let app = try createAppWithUpdate(version: pendingVersion)
+        checkForUpdates(app, expecting: pendingVersion)
+
+        try FileManager.default.removeItem(at: pendingIndex.deletingLastPathComponent())
+        XCTAssertFalse(app.isUpdateAvailable())
+
+        let reload = expectation(description: "reload callback")
+        app.reload { error in
+            defer { reload.fulfill() }
+            guard case .noPendingVersion? = error as? HotCodePushError else {
+                return XCTFail("Expected no pending version, got \(String(describing: error))")
+            }
+        }
+        wait(for: [reload], timeout: 5)
+
+        checkForUpdates(app, expecting: pendingVersion)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingIndex.path))
+    }
+
     func testDidFinishDownloadingBundle_setsPendingAndPostsUpdateAvailable() throws {
         let pendingVersion = "v-pending"
 
@@ -187,6 +311,44 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: servingVersionDir.path))
         XCTAssertEqual(bridge.reloadCount, 1)
         XCTAssertEqual(bridge.serverBasePaths.last, servingVersionDir.path)
+    }
+
+    func testReload_downloadFinishesDuringSwitch_keepsNewPendingBundle() throws {
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        let target = try createBundle(
+            version: "v-target", directory: versionsDir.appendingPathComponent("v-target"), parent: initial)
+        let next = try createBundle(
+            version: "v-next", directory: versionsDir.appendingPathComponent("v-next"), parent: initial)
+        let manager = createManager(initial: initial)
+        let app = CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: manager,
+            currentAssetBundle: initial,
+            pendingAssetBundle: target,
+            servingDirectoryURL: servingDir)
+
+        // Make the switch write the app ID. UserDefaults notifies us synchronously
+        // inside currentAssetBundle.didSet, before reload clears the pending bundle.
+        configuration.appId = nil
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: configuration.userDefaults, queue: nil
+        ) { _ in
+            guard self.configuration.lastDownloadedVersion != next.version else { return }
+            app.assetBundleManager(manager, didFinishDownloadingBundle: next)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let reloadDone = expectation(description: "reload callback")
+        app.reload { error in
+            XCTAssertNil(error)
+            reloadDone.fulfill()
+        }
+        wait(for: [reloadDone], timeout: 5)
+
+        XCTAssertEqual(app.getCurrentVersion(), target.version)
+        XCTAssertEqual(configuration.lastDownloadedVersion, next.version)
+        XCTAssertTrue(app.isUpdateAvailable())
     }
 
     func testStartupTimer_pausesInBackgroundAndResumesOnForeground() throws {

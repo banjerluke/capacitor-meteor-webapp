@@ -53,6 +53,19 @@ final class AssetBundleTests: XCTestCase {
         XCTAssertEqual(bundle.indexFile?.filePath, "index.html")
     }
 
+    func testIsServable_rejectsDirectoryNamedIndexHtml() throws {
+        let builder = TestBundleBuilder(
+            version: "v-idx", appId: "test-app",
+            rootUrl: "http://example.com", compatibility: "ios-1")
+        try builder.writeToDirectory(tempDir)
+        let bundle = try AssetBundle(directoryURL: tempDir)
+        let index = tempDir.appendingPathComponent("index.html")
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+
+        XCTAssertFalse(bundle.isServable)
+    }
+
     func testAssetLookupByURLPath() throws {
         let builder = TestBundleBuilder(
             version: "v-lookup", appId: "test-app",

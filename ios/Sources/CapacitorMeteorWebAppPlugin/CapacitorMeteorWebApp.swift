@@ -45,10 +45,23 @@ public protocol CapacitorBridge: AnyObject {
         }
     }
 
-    /// Downloaded asset bundles are considered pending until the next page reload
+    /// Downloaded asset bundles are considered pending until the app switches to them,
     /// because we don't want the app to end up in an inconsistent state by
-    /// loading assets from different bundles.
-    private var pendingAssetBundle: AssetBundle?
+    /// loading assets from different bundles. A page that reloads without switching
+    /// (the web view's content process was discarded, say) leaves the bundle pending.
+    ///
+    /// Reads see nil once the bundle's files are gone, so the plugin never offers or
+    /// switches to a bundle it cannot serve, and downloads it again when asked.
+    private var pendingAssetBundle: AssetBundle? {
+        get {
+            let pending = pendingAssetBundleLock.withLock { storedPendingAssetBundle }
+            return pending.flatMap { $0.isServable ? $0 : nil }
+        }
+        set { pendingAssetBundleLock.withLock { storedPendingAssetBundle = newValue } }
+    }
+
+    private let pendingAssetBundleLock = NSLock()
+    private var storedPendingAssetBundle: AssetBundle?
 
     /// Timer used to wait for startup to complete after a reload
     private var startupTimer: Timer?
@@ -159,22 +172,27 @@ public protocol CapacitorBridge: AnyObject {
     }
 
     private func selectCurrentAssetBundle(initialAssetBundle: AssetBundle) {
-        // If a last downloaded version has been set and the asset bundle exists,
-        // we set it as the current asset bundle
+        // Boot the last downloaded bundle, or the last known good one if the last downloaded
+        // one is missing or unusable, or else the initial bundle
+        let downloadedAssetBundle = assetBundleManager.downloadedAssetBundleToBoot()
+
         if let lastDownloadedVersion = configuration.lastDownloadedVersion,
-           let downloadedAssetBundle = assetBundleManager.downloadedAssetBundleWithVersion(
-            lastDownloadedVersion) {
-            logger.info("📦 Using downloaded asset bundle version: \(lastDownloadedVersion)")
+           (downloadedAssetBundle ?? initialAssetBundle).version != lastDownloadedVersion {
+            let fallback = downloadedAssetBundle.map { "last known good version \($0.version)" }
+                ?? "initial bundle"
+            logger.warning(
+                "⚠️ Downloaded version \(lastDownloadedVersion) was configured but bundle not found or unusable, falling back to \(fallback)"
+            )
+        }
+
+        if let downloadedAssetBundle = downloadedAssetBundle {
+            let version = downloadedAssetBundle.version
+            logger.info("📦 Using downloaded asset bundle version: \(version)")
             currentAssetBundle = downloadedAssetBundle
-            if configuration.lastKnownGoodVersion != lastDownloadedVersion {
+            if configuration.lastKnownGoodVersion != version {
                 startStartupTimer()
             }
         } else {
-            if let lastDownloadedVersion = configuration.lastDownloadedVersion {
-                logger.warning(
-                    "⚠️ Downloaded version \(lastDownloadedVersion) was configured but bundle not found, falling back to initial bundle"
-                )
-            }
             logger.info("📦 Using initial asset bundle version: \(initialAssetBundle.version)")
             currentAssetBundle = initialAssetBundle
         }
@@ -427,12 +445,21 @@ public protocol CapacitorBridge: AnyObject {
         // If startup completed successfully, we consider a version good
         configuration.lastKnownGoodVersion = currentAssetBundle.version
 
-        // Clean up old asset bundles in the background
+        // Clean up the bundles this startup supersedes in the background. A pending bundle
+        // stays: a page that reloaded without switching reports startup on the current
+        // bundle while the downloaded one still waits to be switched to. The bundle that
+        // just started is now the last known good one, so it stays even if a switch lands
+        // before cleanup runs.
+        let startedAssetBundle = currentAssetBundle
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             do {
-                try self.assetBundleManager.removeAllDownloadedAssetBundlesExceptFor(
-                    self.currentAssetBundle)
+                try self.assetBundleManager.removeAllDownloadedAssetBundlesExceptFor {
+                    // A switch makes its target current before clearing pending. Read pending
+                    // first so a switch between the two reads can't hide the target.
+                    [startedAssetBundle, self.pendingAssetBundle, self.currentAssetBundle]
+                        .compactMap { $0 }
+                }
             } catch {
                 self.logger.error(
                     "Could not remove unused asset bundles: \(error.localizedDescription)")
@@ -511,9 +538,13 @@ public protocol CapacitorBridge: AnyObject {
             // Organize the bundle
             try BundleOrganizer.organizeBundle(pendingAssetBundle, in: bundleServingDirectory)
 
-            // Make atomic switch
             currentAssetBundle = pendingAssetBundle
-            self.pendingAssetBundle = nil
+            // Another download may have become pending while we organized this bundle.
+            pendingAssetBundleLock.withLock {
+                if storedPendingAssetBundle === pendingAssetBundle {
+                    storedPendingAssetBundle = nil
+                }
+            }
             switchedToNewVersion = true
 
             // Set new server base path (this will dispatch to main thread)
@@ -582,7 +613,8 @@ public protocol CapacitorBridge: AnyObject {
         // If there is a last known good version and we can load the bundle, revert to it
         if let lastKnownGoodVersion = configuration.lastKnownGoodVersion,
            let lastKnownGoodAssetBundle = assetBundleManager.downloadedAssetBundleWithVersion(
-            lastKnownGoodVersion) {
+            lastKnownGoodVersion),
+           lastKnownGoodAssetBundle.isServable {
             pendingAssetBundle = lastKnownGoodAssetBundle
             // Else, revert to the initial asset bundle, unless that is what we are currently serving
         } else if currentAssetBundle.version != assetBundleManager.initialAssetBundle.version {
@@ -674,9 +706,14 @@ public protocol CapacitorBridge: AnyObject {
         _ assetBundleManager: AssetBundleManager,
         shouldDownloadBundleForManifest manifest: AssetManifest
     ) -> Bool {
-        // No need to redownload the current or the pending version
-        if currentAssetBundle.version == manifest.version
-            || pendingAssetBundle?.version == manifest.version {
+        if currentAssetBundle.version == manifest.version {
+            return false
+        }
+
+        // A page that reloaded without switching missed the first notification.
+        // Meteor waits for onNewVersionReady before it switches.
+        if pendingAssetBundle?.version == manifest.version {
+            notifyUpdateAvailable(version: manifest.version)
             return false
         }
 
