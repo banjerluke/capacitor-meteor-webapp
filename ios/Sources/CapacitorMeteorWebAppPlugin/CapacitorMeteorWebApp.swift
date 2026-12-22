@@ -53,10 +53,14 @@ public protocol CapacitorBridge: AnyObject {
     /// Reads see nil once the bundle's files are gone, so the plugin never offers or
     /// switches to a bundle it cannot serve, and downloads it again when asked.
     private var pendingAssetBundle: AssetBundle? {
-        get { storedPendingAssetBundle.flatMap { $0.isServable ? $0 : nil } }
-        set { storedPendingAssetBundle = newValue }
+        get {
+            let pending = pendingAssetBundleLock.withLock { storedPendingAssetBundle }
+            return pending.flatMap { $0.isServable ? $0 : nil }
+        }
+        set { pendingAssetBundleLock.withLock { storedPendingAssetBundle = newValue } }
     }
 
+    private let pendingAssetBundleLock = NSLock()
     private var storedPendingAssetBundle: AssetBundle?
 
     /// Timer used to wait for startup to complete after a reload
@@ -451,7 +455,9 @@ public protocol CapacitorBridge: AnyObject {
             guard let self = self else { return }
             do {
                 try self.assetBundleManager.removeAllDownloadedAssetBundlesExceptFor {
-                    [startedAssetBundle, self.currentAssetBundle, self.pendingAssetBundle]
+                    // A switch makes its target current before clearing pending. Read pending
+                    // first so a switch between the two reads can't hide the target.
+                    [startedAssetBundle, self.pendingAssetBundle, self.currentAssetBundle]
                         .compactMap { $0 }
                 }
             } catch {
@@ -532,9 +538,13 @@ public protocol CapacitorBridge: AnyObject {
             // Organize the bundle
             try BundleOrganizer.organizeBundle(pendingAssetBundle, in: bundleServingDirectory)
 
-            // Make atomic switch
             currentAssetBundle = pendingAssetBundle
-            self.pendingAssetBundle = nil
+            // Another download may have become pending while we organized this bundle.
+            pendingAssetBundleLock.withLock {
+                if storedPendingAssetBundle === pendingAssetBundle {
+                    storedPendingAssetBundle = nil
+                }
+            }
             switchedToNewVersion = true
 
             // Set new server base path (this will dispatch to main thread)

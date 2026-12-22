@@ -313,6 +313,44 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         XCTAssertEqual(bridge.serverBasePaths.last, servingVersionDir.path)
     }
 
+    func testReload_downloadFinishesDuringSwitch_keepsNewPendingBundle() throws {
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        let target = try createBundle(
+            version: "v-target", directory: versionsDir.appendingPathComponent("v-target"), parent: initial)
+        let next = try createBundle(
+            version: "v-next", directory: versionsDir.appendingPathComponent("v-next"), parent: initial)
+        let manager = createManager(initial: initial)
+        let app = CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: manager,
+            currentAssetBundle: initial,
+            pendingAssetBundle: target,
+            servingDirectoryURL: servingDir)
+
+        // Make the switch write the app ID. UserDefaults notifies us synchronously
+        // inside currentAssetBundle.didSet, before reload clears the pending bundle.
+        configuration.appId = nil
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: configuration.userDefaults, queue: nil
+        ) { _ in
+            guard self.configuration.lastDownloadedVersion != next.version else { return }
+            app.assetBundleManager(manager, didFinishDownloadingBundle: next)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let reloadDone = expectation(description: "reload callback")
+        app.reload { error in
+            XCTAssertNil(error)
+            reloadDone.fulfill()
+        }
+        wait(for: [reloadDone], timeout: 5)
+
+        XCTAssertEqual(app.getCurrentVersion(), target.version)
+        XCTAssertEqual(configuration.lastDownloadedVersion, next.version)
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
     func testStartupTimer_pausesInBackgroundAndResumesOnForeground() throws {
         let goodVersion = "v-good-bg"
         let badVersion = "v-bad-bg"

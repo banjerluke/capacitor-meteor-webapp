@@ -116,7 +116,7 @@ sequenceDiagram
 
 **6. Activate.** When `reload()` is called, the plugin organizes the pending bundle into a serving directory, points Capacitor's WebView at it, and reloads. A startup timer begins.
 
-**7. Confirm or roll back.** Your app must call `startupDidComplete()` before the timer expires (30 seconds by default). If it does, the version is marked as "last known good" and every downloaded bundle except the current and the pending one is cleaned up. If it doesn't -- the plugin rolls back automatically.
+**7. Confirm or roll back.** Your app must call `startupDidComplete()` before the timer expires (30 seconds by default). If it does, the plugin marks the version as "last known good" and removes all downloaded bundles except the current and pending ones. On iOS, it also keeps the bundle that just reported startup. If the timer expires first, the plugin rolls back automatically.
 
 ## The Asset Bundle System
 
@@ -232,7 +232,7 @@ All version state is persisted across app launches (iOS: `UserDefaults`, Android
 
 ### Pending Bundles and Page Reloads
 
-A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, cleanup keeps both the current and the pending bundle.
+A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, cleanup keeps both the current and the pending bundle. On iOS, cleanup also keeps the bundle that reported startup, even if a switch made another bundle current before cleanup ran.
 
 If `checkForUpdates()` finds the pending version on the server, the plugin fires `updateAvailable` again without another download. The shim passes that event to Meteor's `onNewVersionReady` callback, so the new page can switch even though it missed the original event. A check that finds the current version fires no event.
 
@@ -376,5 +376,6 @@ The iOS (Swift) and Android (Java) implementations are closely aligned and share
 - **Storage locations**: iOS uses `Library/NoCloud/` (excluded from iCloud backup); Android uses `context.getFilesDir()`
 - **Persistence**: iOS uses `UserDefaults`; Android uses `SharedPreferences`
 - **Networking**: iOS uses `URLSession`; Android uses `HttpURLConnection`
+- **Startup cleanup** on Android decides which bundles to keep before the queued deletion runs. A download that finishes in between can still be deleted, but the disk checks let the plugin download it again at the next update check.
 - **Lifecycle**: both platforms pause/resume the startup timer across background/foreground transitions (iOS via `didEnterBackground`/`willEnterForeground`, Android via `onPause`/`onResume`)
 - **Manifest compatibility key**: iOS reads `cordovaCompatibilityVersions.ios`; Android reads `cordovaCompatibilityVersions.android` -- as expected, since native plugin versions differ per platform
