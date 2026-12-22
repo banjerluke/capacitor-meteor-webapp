@@ -103,7 +103,8 @@ sequenceDiagram
 **1. Check for updates.** The plugin fetches `manifest.json` from `{ROOT_URL}/__cordova/manifest.json`. This is the same endpoint Meteor's Cordova integration has always used -- the plugin doesn't introduce any new server-side requirements.
 
 **2. Decide whether to download.** Before downloading, the plugin checks:
-- Is this the same version we're already running or already downloaded? Skip.
+- Is this the version we're running? Skip it.
+- Is this the pending version? Fire `updateAvailable` again and skip the download.
 - Is this version blacklisted (previously failed to start)? Skip.
 - Has the `cordovaCompatibilityVersion` changed? Skip. (This version string changes when native plugin versions change, indicating the web code may be incompatible with the installed native code.)
 
@@ -231,7 +232,9 @@ All version state is persisted across app launches (iOS: `UserDefaults`, Android
 
 ### Pending Bundles and Page Reloads
 
-A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, the pending bundle is kept: cleanup removes only bundles that are neither current nor pending. The plugin does not fire `updateAvailable` again for the new page; a page that wants the pending bundle asks `isUpdateAvailable()` and calls `reload()`.
+A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, cleanup keeps both the current and the pending bundle.
+
+If `checkForUpdates()` finds the pending version on the server, the plugin fires `updateAvailable` again without another download. The shim passes that event to Meteor's `onNewVersionReady` callback, so the new page can switch even though it missed the original event. A check that finds the current version fires no event.
 
 The plugin lists downloaded bundles on disk only at a cold start, so a bundle can stay listed after its files disappear. To decide whether a downloaded bundle is still present, the plugin checks only that `index.html` is a regular file. A bundle missing other files still counts as present.
 
@@ -310,7 +313,7 @@ interface CapacitorMeteorWebAppPlugin {
   // Activate the pending update: reorganize bundle, switch base path, reload WebView.
   reload(): Promise<void>;
 
-  // Fired when a new version has been downloaded and is ready to activate.
+  // Fired when a version is ready to activate and again when an update check finds it pending.
   addListener(event: 'updateAvailable', cb: (e: { version: string }) => void);
 
   // Fired on download failures, version incompatibilities, etc.

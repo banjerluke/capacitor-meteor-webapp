@@ -16,6 +16,7 @@ import java.io.File;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -304,44 +305,83 @@ public class CapacitorMeteorWebAppLifecycleTest {
         app.handleOnDestroy();
     }
 
-    @Test
-    public void pendingBundleWhoseFilesAreGone_isNotAvailableAndIsDownloadedAgain() throws Exception {
-        String pendingVersion = "v-app-gone";
-        File pendingDirectory = new File(versionsDirectory, pendingVersion);
-        URL baseUrl = server.url("/__cordova/").url();
+    private CapacitorMeteorWebApp createAppWithUpdate(String version) throws Exception {
         server.setDispatcher(
-            new TestBundleBuilder(pendingVersion, appId, rootUrl, compatibility)
-                .addAsset("app/main.js", "js", "console.log('gone');")
+            new TestBundleBuilder(version, appId, rootUrl, compatibility)
+                .addAsset("app/main.js", "js", "console.log('" + version + "');")
                 .buildDispatcher()
         );
 
         WebAppConfiguration configuration = createConfiguration();
         AssetBundle initialBundle = createBundle("v-initial");
-        AssetBundleManager manager = createManager(configuration, initialBundle);
-
-        ExecutorService bundleSwitchExecutor = Executors.newSingleThreadExecutor();
-        CapacitorMeteorWebApp app = new CapacitorMeteorWebApp(
+        return new CapacitorMeteorWebApp(
             context,
             new Handler(Looper.getMainLooper()),
-            bundleSwitchExecutor,
+            Executors.newSingleThreadExecutor(),
             configuration,
-            manager,
+            createManager(configuration, initialBundle),
             initialBundle,
             initialBundle,
             versionsDirectory,
             servingDirectory
         );
-        manager.checkForUpdates(baseUrl);
-        awaitCondition("Pending bundle should become available", 10000, app::isUpdateAvailable);
+    }
 
-        assertTrue(FileOps.deleteRecursively(pendingDirectory));
-        assertFalse(app.isUpdateAvailable());
+    private void checkForUpdates(CapacitorMeteorWebApp app, String expectedVersion) throws Exception {
+        CompletableFuture<String> update = new CompletableFuture<>();
+        app.setEventCallback(new CapacitorMeteorWebApp.EventCallback() {
+            @Override
+            public void onUpdateAvailable(String version) {
+                update.complete(version);
+            }
 
-        manager.checkForUpdates(baseUrl);
-        awaitCondition("The next update check should download the bundle again", 10000, app::isUpdateAvailable);
-        assertTrue(new File(pendingDirectory, "index.html").isFile());
+            @Override
+            public void onError(String message) {
+                update.completeExceptionally(new AssertionError(message));
+            }
+        });
+        app.checkForUpdates(error -> assertNull(error));
+        assertEquals(expectedVersion, update.get(5, TimeUnit.SECONDS));
+        assertTrue(app.isUpdateAvailable());
+    }
 
-        app.handleOnDestroy();
+    @Test
+    public void checkForUpdates_pendingVersionEmitsUpdateAvailableAgainWithoutDownloading() throws Exception {
+        String version = "v-app-pending";
+        CapacitorMeteorWebApp app = createAppWithUpdate(version);
+        try {
+            checkForUpdates(app, version);
+            int requestCount = server.getRequestCount();
+
+            checkForUpdates(app, version);
+            assertEquals("Only the manifest should be requested again", requestCount + 1, server.getRequestCount());
+        } finally {
+            app.handleOnDestroy();
+        }
+    }
+
+    @Test
+    public void pendingBundleWhoseFilesAreGone_isNotAvailableAndIsDownloadedAgain() throws Exception {
+        String pendingVersion = "v-app-gone";
+        File pendingDirectory = new File(versionsDirectory, pendingVersion);
+        CapacitorMeteorWebApp app = createAppWithUpdate(pendingVersion);
+        try {
+            checkForUpdates(app, pendingVersion);
+
+            assertTrue(FileOps.deleteRecursively(pendingDirectory));
+            assertFalse(app.isUpdateAvailable());
+
+            CompletableFuture<Throwable> reload = new CompletableFuture<>();
+            app.reload(reload::complete);
+            Throwable error = reload.get(5, TimeUnit.SECONDS);
+            assertTrue(error instanceof WebAppError);
+            assertEquals(WebAppError.Type.NO_PENDING_VERSION, ((WebAppError) error).getType());
+
+            checkForUpdates(app, pendingVersion);
+            assertTrue(new File(pendingDirectory, "index.html").isFile());
+        } finally {
+            app.handleOnDestroy();
+        }
     }
 
     @Test

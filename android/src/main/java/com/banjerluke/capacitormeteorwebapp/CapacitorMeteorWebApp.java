@@ -482,8 +482,15 @@ final class CapacitorMeteorWebApp implements AssetBundleManager.Callback {
             return false;
         }
 
+        // A page that reloaded without switching missed the first notification.
+        // Meteor waits for onNewVersionReady before it switches.
         AssetBundle pending = pendingAssetBundle();
         if (pending != null && pending.getVersion().equals(manifest.version)) {
+            bundleSwitchExecutor.execute(() -> {
+                if (pending == pendingAssetBundle()) {
+                    notifyUpdateAvailable(pending.getVersion());
+                }
+            });
             return false;
         }
 

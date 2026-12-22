@@ -160,35 +160,60 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         XCTAssertTrue(app.isUpdateAvailable())
     }
 
+    private func createAppWithUpdate(version: String) throws -> CapacitorMeteorWebApp {
+        MockURLProtocol.routes = TestBundleBuilder(
+            version: version, appId: appId, rootUrl: rootUrl, compatibility: compatibility)
+            .addAsset("app/main.js", type: "js", content: "console.log('\(version)');")
+            .buildRoutes(basePath: "/__cordova")
+
+        let initial = try createBundle(version: "v-initial", directory: initialDir)
+        return CapacitorMeteorWebApp(
+            capacitorBridge: nil,
+            configuration: configuration,
+            assetBundleManager: createManager(initial: initial),
+            currentAssetBundle: initial,
+            servingDirectoryURL: servingDir)
+    }
+
+    private func checkForUpdates(_ app: CapacitorMeteorWebApp, expecting version: String) {
+        let update = expectation(forNotification: .meteorWebappUpdateAvailable, object: nil) { note in
+            note.userInfo?["version"] as? String == version
+        }
+        app.checkForUpdates { error in XCTAssertNil(error) }
+        wait(for: [update], timeout: 5)
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
+    func testCheckForUpdates_pendingVersionPostsUpdateAvailableAgainWithoutDownloading() throws {
+        let version = "v-pending"
+        let app = try createAppWithUpdate(version: version)
+        checkForUpdates(app, expecting: version)
+        let requestCount = MockURLProtocol.requestedPaths.count
+
+        checkForUpdates(app, expecting: version)
+        XCTAssertEqual(Array(MockURLProtocol.requestedPaths.dropFirst(requestCount)), ["/__cordova/manifest.json"])
+    }
+
     func testPendingBundleWhoseFilesAreGone_isNotAvailableAndIsDownloadedAgain() throws {
         let pendingVersion = "v-gone"
         let pendingIndex = versionsDir.appendingPathComponent(pendingVersion)
             .appendingPathComponent("index.html")
-        let baseURL = try XCTUnwrap(URL(string: "\(rootUrl)/__cordova/"))
-        MockURLProtocol.routes = TestBundleBuilder(
-            version: pendingVersion, appId: appId, rootUrl: rootUrl, compatibility: compatibility)
-            .addAsset("app/main.js", type: "js", content: "console.log('gone');")
-            .buildRoutes(basePath: "/__cordova")
-
-        let initial = try createBundle(version: "v-initial", directory: initialDir)
-        let manager = createManager(initial: initial)
-        let app = CapacitorMeteorWebApp(
-            capacitorBridge: nil,
-            configuration: configuration,
-            assetBundleManager: manager,
-            currentAssetBundle: initial,
-            servingDirectoryURL: servingDir)
-
-        manager.checkForUpdatesWithBaseURL(baseURL)
-        assertEventually("Expected the bundle to download") { app.isUpdateAvailable() }
+        let app = try createAppWithUpdate(version: pendingVersion)
+        checkForUpdates(app, expecting: pendingVersion)
 
         try FileManager.default.removeItem(at: pendingIndex.deletingLastPathComponent())
         XCTAssertFalse(app.isUpdateAvailable())
 
-        manager.checkForUpdatesWithBaseURL(baseURL)
-        assertEventually("Expected the next update check to download the bundle again") {
-            app.isUpdateAvailable()
+        let reload = expectation(description: "reload callback")
+        app.reload { error in
+            defer { reload.fulfill() }
+            guard case .noPendingVersion? = error as? HotCodePushError else {
+                return XCTFail("Expected no pending version, got \(String(describing: error))")
+            }
         }
+        wait(for: [reload], timeout: 5)
+
+        checkForUpdates(app, expecting: pendingVersion)
         XCTAssertTrue(FileManager.default.fileExists(atPath: pendingIndex.path))
     }
 

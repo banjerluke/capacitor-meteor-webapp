@@ -692,9 +692,14 @@ public protocol CapacitorBridge: AnyObject {
         _ assetBundleManager: AssetBundleManager,
         shouldDownloadBundleForManifest manifest: AssetManifest
     ) -> Bool {
-        // No need to redownload the current or the pending version
-        if currentAssetBundle.version == manifest.version
-            || pendingAssetBundle?.version == manifest.version {
+        if currentAssetBundle.version == manifest.version {
+            return false
+        }
+
+        // A page that reloaded without switching missed the first notification.
+        // Meteor waits for onNewVersionReady before it switches.
+        if pendingAssetBundle?.version == manifest.version {
+            notifyUpdateAvailable(version: manifest.version)
             return false
         }
 
