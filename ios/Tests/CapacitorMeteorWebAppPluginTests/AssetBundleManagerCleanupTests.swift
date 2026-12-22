@@ -77,7 +77,7 @@ final class AssetBundleManagerCleanupTests: XCTestCase {
         let manager = createManager(initial: initial)
         let keep = try XCTUnwrap(manager.downloadedAssetBundleWithVersion(v2))
 
-        try manager.removeAllDownloadedAssetBundlesExceptFor([keep])
+        try manager.removeAllDownloadedAssetBundlesExceptFor { [keep] }
 
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent(v1).path),
@@ -101,7 +101,7 @@ final class AssetBundleManagerCleanupTests: XCTestCase {
         let keep = try XCTUnwrap(manager.downloadedAssetBundleWithVersion(current))
         try FileManager.default.removeItem(at: versionsDir.appendingPathComponent(gone))
 
-        XCTAssertNoThrow(try manager.removeAllDownloadedAssetBundlesExceptFor([keep]))
+        XCTAssertNoThrow(try manager.removeAllDownloadedAssetBundlesExceptFor { [keep] })
 
         XCTAssertNil(manager.downloadedAssetBundleWithVersion(gone))
         XCTAssertNil(manager.downloadedAssetBundleWithVersion(old))

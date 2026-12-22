@@ -443,13 +443,17 @@ public protocol CapacitorBridge: AnyObject {
 
         // Clean up the bundles this startup supersedes in the background. A pending bundle
         // stays: a page that reloaded without switching reports startup on the current
-        // bundle while the downloaded one still waits to be switched to.
-        let assetBundlesToKeep = [currentAssetBundle, pendingAssetBundle].compactMap { $0 }
+        // bundle while the downloaded one still waits to be switched to. The bundle that
+        // just started is now the last known good one, so it stays even if a switch lands
+        // before cleanup runs.
+        let startedAssetBundle = currentAssetBundle
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             do {
-                try self.assetBundleManager.removeAllDownloadedAssetBundlesExceptFor(
-                    assetBundlesToKeep)
+                try self.assetBundleManager.removeAllDownloadedAssetBundlesExceptFor {
+                    [startedAssetBundle, self.currentAssetBundle, self.pendingAssetBundle]
+                        .compactMap { $0 }
+                }
             } catch {
                 self.logger.error(
                     "Could not remove unused asset bundles: \(error.localizedDescription)")

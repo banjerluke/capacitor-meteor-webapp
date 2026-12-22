@@ -160,6 +160,34 @@ final class CapacitorMeteorWebAppLifecycleTests: XCTestCase {
         XCTAssertTrue(app.isUpdateAvailable())
     }
 
+    func testStartupDidComplete_downloadFinishesBeforeCleanup_keepsNewPendingBundle() throws {
+        let old = "v-old"
+        let version = "v-finishing"
+        _ = try createBundle(version: old, directory: versionsDir.appendingPathComponent(old))
+        let app = try createAppWithUpdate(version: version)
+        let manager = try XCTUnwrap(app.assetBundleManager)
+        XCTAssertNotNil(manager.downloadedAssetBundleWithVersion(old))
+
+        // The manager holds its queue until the delegate returns. Schedule cleanup now,
+        // then let the app learn of the download before cleanup can take the queue.
+        let delegate = TestManagerDelegate()
+        manager.delegate = delegate
+        delegate.onFinish = { bundle in
+            app.startupDidComplete { error in XCTAssertNil(error) }
+            app.assetBundleManager(manager, didFinishDownloadingBundle: bundle)
+        }
+        withExtendedLifetime(delegate) {
+            checkForUpdates(app, expecting: version)
+        }
+
+        // The lookup takes the same queue, so once the old bundle is gone cleanup has finished.
+        assertEventually("Expected cleanup to remove the old bundle") {
+            manager.downloadedAssetBundleWithVersion(old) == nil
+        }
+        XCTAssertNotNil(manager.downloadedAssetBundleWithVersion(version))
+        XCTAssertTrue(app.isUpdateAvailable())
+    }
+
     private func createAppWithUpdate(version: String) throws -> CapacitorMeteorWebApp {
         MockURLProtocol.routes = TestBundleBuilder(
             version: version, appId: appId, rootUrl: rootUrl, compatibility: compatibility)

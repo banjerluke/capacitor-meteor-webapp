@@ -377,9 +377,12 @@ final class AssetBundleManager: AssetBundleDownloaderDelegate {
     }
 
     /// Remove all downloaded asset bundles, except for the given ones. A bundle whose directory
-    /// is already gone is only forgotten.
-    func removeAllDownloadedAssetBundlesExceptFor(_ assetBundlesToKeep: [AssetBundle]) throws {
+    /// is already gone is only forgotten. Choose what to keep on the same queue that finishes
+    /// downloads, so a bundle can't become pending between that choice and deletion.
+    /// The closure must not call back into the manager's synchronous lookups.
+    func removeAllDownloadedAssetBundlesExceptFor(_ bundlesToKeep: () -> [AssetBundle]) throws {
         try queue.sync {
+            let assetBundlesToKeep = bundlesToKeep()
             for assetBundle in self.downloadedAssetBundlesByVersion.values {
                 if !assetBundlesToKeep.contains(where: { $0 === assetBundle }) {
                     if self.fileManager.fileExists(atPath: assetBundle.directoryURL.path) {
