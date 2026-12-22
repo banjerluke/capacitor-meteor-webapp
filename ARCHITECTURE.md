@@ -233,7 +233,9 @@ All version state is persisted across app launches (iOS: `UserDefaults`, Android
 
 A downloaded bundle stays pending until `reload()` switches to it. A page can also reload without switching -- iOS discards the WebView's content process while the app is in the background, or the app reloads the page itself -- and the new page still runs the current bundle. When that page calls `startupDidComplete()`, the pending bundle is kept: cleanup removes only bundles that are neither current nor pending. The plugin does not fire `updateAvailable` again for the new page; a page that wants the pending bundle asks `isUpdateAvailable()` and calls `reload()`.
 
-The plugin never reports a pending bundle whose files are gone: `isUpdateAvailable()` answers false, `reload()` rejects as if nothing were pending, and the next update check downloads the bundle again. The plugin reads its list of downloaded bundles from disk only at a cold start, so a bundle whose files something else removes while the app runs can stay listed. Wherever the plugin relies on that list, it checks the disk too: an update check reuses an already downloaded version only while its `index.html` is there, a download reuses a cached asset only if that asset's file exists and downloads it otherwise, and cleanup forgets a bundle whose directory is already gone.
+The plugin lists downloaded bundles on disk only at a cold start, so a bundle can stay listed after its files disappear. To decide whether a downloaded bundle is still present, the plugin checks only that `index.html` is a regular file. A bundle missing other files still counts as present.
+
+If a pending bundle fails this check, `isUpdateAvailable()` returns false and `reload()` rejects as if nothing were pending. When the server offers a pending or previously downloaded version that fails the check, the plugin downloads it again. Update checks always skip the current version. During a download, the plugin reuses a cached asset only if that asset's file exists. Cleanup forgets a bundle whose directory is already gone.
 
 ### The Startup Timer
 
