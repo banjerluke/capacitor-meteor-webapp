@@ -248,7 +248,11 @@ After switching to a new version, the plugin starts a 30-second countdown. If yo
 2. **Reverts** to the last known good version, or the initial bundle if there isn't one
 3. **Reloads** the WebView with the fallback version
 
-The timer is paused when the app goes to the background and resumed when it returns to foreground (on both iOS and Android), to avoid false positives while the WebView is suspended.
+Both platforms pause the countdown in the background so time spent with the WebView suspended doesn't count against startup.
+
+On iOS, the plugin can select an unconfirmed download before the app is active at cold launch. In that case, the countdown starts on first activation. When the app becomes active again after time in the background, the timer resumes with the time left when it paused. Brief interruptions that don't send the app to the background leave the iOS timer running.
+
+On Android, the countdown starts immediately at launch for an unconfirmed download, pauses on every `onPause` and resumes on `onResume`.
 
 ### App Store Update Detection
 
@@ -377,5 +381,5 @@ The iOS (Swift) and Android (Java) implementations are closely aligned and share
 - **Persistence**: iOS uses `UserDefaults`; Android uses `SharedPreferences`
 - **Networking**: iOS uses `URLSession`; Android uses `HttpURLConnection`
 - **Startup cleanup** on Android decides which bundles to keep before the queued deletion runs. A download that finishes in between can still be deleted, but the disk checks let the plugin download it again at the next update check.
-- **Lifecycle**: both platforms pause/resume the startup timer across background/foreground transitions (iOS via `didEnterBackground`/`willEnterForeground`, Android via `onPause`/`onResume`)
+- **Lifecycle**: both platforms pause/resume the startup timer across background/foreground transitions (iOS via `didEnterBackground`/`didBecomeActive`, Android via `onPause`/`onResume`)
 - **Manifest compatibility key**: iOS reads `cordovaCompatibilityVersions.ios`; Android reads `cordovaCompatibilityVersions.android` -- as expected, since native plugin versions differ per platform

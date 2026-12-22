@@ -88,10 +88,13 @@ public protocol CapacitorBridge: AnyObject {
     private var switchedToNewVersion = false
 
     /// Startup timer deadline while running in foreground
-    private var startupTimerDeadline: Date?
+    private(set) var startupTimerDeadline: Date?
 
-    /// Remaining startup timeout while paused/backgrounded
+    /// Startup time left while waiting for first activation or a return from the background
     private var startupTimerRemainingInterval: TimeInterval?
+
+    /// The app's state when the main queue checks whether to start or resume the timer
+    private let applicationState: @MainActor () -> UIApplication.State
 
     /// Directory for serving organized bundles
     private var servingDirectoryURL: URL!
@@ -99,6 +102,7 @@ public protocol CapacitorBridge: AnyObject {
     // MARK: - Initialization
 
     init(capacitorBridge: CapacitorBridge? = nil) {
+        applicationState = { UIApplication.shared.applicationState }
         super.init()
 
         self.capacitorBridge = capacitorBridge
@@ -141,15 +145,18 @@ public protocol CapacitorBridge: AnyObject {
 
     /// Test-only initializer that bypasses Bundle.main resource discovery and
     /// allows deterministic lifecycle testing with injected dependencies.
+    /// Omit currentAssetBundle to select the bundle as the plugin does at launch.
     init(
         capacitorBridge: CapacitorBridge?,
         configuration: WebAppConfiguration,
         assetBundleManager: AssetBundleManager,
-        currentAssetBundle: AssetBundle,
+        currentAssetBundle: AssetBundle? = nil,
         pendingAssetBundle: AssetBundle? = nil,
         servingDirectoryURL: URL,
-        startupTimeoutInterval: TimeInterval = 30.0
+        startupTimeoutInterval: TimeInterval = 30.0,
+        applicationState: @escaping @MainActor () -> UIApplication.State = { .active }
     ) {
+        self.applicationState = applicationState
         super.init()
 
         self.capacitorBridge = capacitorBridge
@@ -158,7 +165,11 @@ public protocol CapacitorBridge: AnyObject {
         self.servingDirectoryURL = servingDirectoryURL
         self.startupTimeoutInterval = startupTimeoutInterval
 
-        self.currentAssetBundle = currentAssetBundle
+        if let currentAssetBundle {
+            self.currentAssetBundle = currentAssetBundle
+        } else {
+            selectCurrentAssetBundle(initialAssetBundle: assetBundleManager.initialAssetBundle)
+        }
         self.pendingAssetBundle = pendingAssetBundle
 
         self.assetBundleManager.delegate = self
@@ -297,11 +308,12 @@ public protocol CapacitorBridge: AnyObject {
             object: nil
         )
 
-        // Resume any paused startup timer when returning to foreground.
+        // A main-queue block posted from willEnterForeground can still run
+        // while the app is inactive, including on a cold launch.
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(onApplicationWillEnterForeground),
-            name: UIApplication.willEnterForegroundNotification,
+            selector: #selector(onApplicationDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
     }
@@ -374,12 +386,18 @@ public protocol CapacitorBridge: AnyObject {
         }
     }
 
-    private func startStartupTimer() {
+    private func startStartupTimer(onlyIfPaused: Bool = false) {
         DispatchQueue.main.async {
+            // Activation also follows brief interruptions that never paused the timer.
+            if onlyIfPaused {
+                guard self.startupTimerDeadline == nil, self.startupTimerRemainingInterval != nil else {
+                    return
+                }
+            }
             let interval = self.startupTimerRemainingInterval ?? self.startupTimeoutInterval
 
-            // Don't start the startup timer while backgrounded, but preserve remaining time.
-            if UIApplication.shared.applicationState != .active {
+            // Preserve the interval until the app becomes active.
+            if self.applicationState() != .active {
                 self.startupTimerRemainingInterval = interval
                 self.startupTimerDeadline = nil
                 return
@@ -438,9 +456,13 @@ public protocol CapacitorBridge: AnyObject {
      */
     public func startupDidComplete(completion: @escaping (Error?) -> Void) {
         logger.info("App startup completed for bundle \(self.currentAssetBundle.version)")
-        startupTimer?.stop()
-        startupTimerDeadline = nil
-        startupTimerRemainingInterval = nil
+        // Activation checks for a saved interval and arms the timer on the main queue.
+        // Queue the stop there too so it can't run between those two steps.
+        DispatchQueue.main.async {
+            self.startupTimer?.stop()
+            self.startupTimerDeadline = nil
+            self.startupTimerRemainingInterval = nil
+        }
 
         // If startup completed successfully, we consider a version good
         configuration.lastKnownGoodVersion = currentAssetBundle.version
@@ -675,7 +697,7 @@ public protocol CapacitorBridge: AnyObject {
     @objc public func onApplicationDidEnterBackground() {
         DispatchQueue.main.async {
             // Stop startup timer when backgrounded, but preserve remaining interval
-            // so we can resume when returning to foreground.
+            // so we can resume when the app becomes active.
             if let deadline = self.startupTimerDeadline {
                 self.startupTimerRemainingInterval = max(0, deadline.timeIntervalSinceNow)
                 self.startupTimerDeadline = nil
@@ -684,13 +706,8 @@ public protocol CapacitorBridge: AnyObject {
         }
     }
 
-    @objc public func onApplicationWillEnterForeground() {
-        DispatchQueue.main.async {
-            guard self.startupTimerDeadline == nil, self.startupTimerRemainingInterval != nil else {
-                return
-            }
-            self.startStartupTimer()
-        }
+    @objc private func onApplicationDidBecomeActive() {
+        startStartupTimer(onlyIfPaused: true)
     }
 
     // MARK: - Testing Helpers
