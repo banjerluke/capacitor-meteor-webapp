@@ -119,11 +119,14 @@ final class AssetBundleManager: AssetBundleDownloaderDelegate {
         return assetBundle
     }
 
-    /// The downloaded bundle a cold start boots: the last downloaded one, or the last known good
-    /// one when the last downloaded one is missing or unservable. Nil when neither can be served,
-    /// so the initial bundle boots.
+    /// The downloaded bundle a cold start boots, or nil to boot the initial bundle.
     func downloadedAssetBundleToBoot() -> AssetBundle? {
-        for case let version? in [configuration.lastDownloadedVersion, configuration.lastKnownGoodVersion] {
+        // A server rollback to the initial version counts as a download, but that bundle
+        // lives in the app itself, so looking it up would fall through to the withdrawn version.
+        let lastDownloadedVersion = configuration.lastDownloadedVersion
+        if lastDownloadedVersion == initialAssetBundle.version { return nil }
+
+        for case let version? in [lastDownloadedVersion, configuration.lastKnownGoodVersion] {
             if let assetBundle = downloadedAssetBundleWithVersion(version), assetBundle.isServable {
                 return assetBundle
             }

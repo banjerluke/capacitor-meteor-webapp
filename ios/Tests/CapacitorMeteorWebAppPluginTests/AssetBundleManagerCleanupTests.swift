@@ -109,6 +109,18 @@ final class AssetBundleManagerCleanupTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent(current).path))
     }
 
+    func testDownloadedAssetBundleToBoot_serverRolledBackToInitialVersion() throws {
+        let initial = try createInitialBundle()
+        let good = "v-good"
+        _ = try createBundle(version: good, directory: versionsDir.appendingPathComponent(good), parent: initial)
+        configuration.lastKnownGoodVersion = good
+        configuration.lastDownloadedVersion = initial.version
+
+        XCTAssertNil(
+            createManager(initial: initial).downloadedAssetBundleToBoot(),
+            "A rollback to the initial version should boot it even with a last known good download")
+    }
+
     func testDownloadedAssetBundleToBoot_fallsBackToLastKnownGoodThenInitial() throws {
         let good = "v-good"
         let lastDownloaded = "v-last-downloaded"
@@ -124,6 +136,10 @@ final class AssetBundleManagerCleanupTests: XCTestCase {
 
         let lastDownloadedDir = versionsDir.appendingPathComponent(lastDownloaded)
         _ = try createBundle(version: lastDownloaded, directory: lastDownloadedDir, parent: initial)
+        XCTAssertEqual(
+            createManager(initial: initial).downloadedAssetBundleToBoot()?.version, lastDownloaded,
+            "The last downloaded bundle should boot when both bundles are usable")
+
         try FileManager.default.removeItem(at: lastDownloadedDir.appendingPathComponent("index.html"))
         XCTAssertEqual(
             createManager(initial: initial).downloadedAssetBundleToBoot()?.version, good,

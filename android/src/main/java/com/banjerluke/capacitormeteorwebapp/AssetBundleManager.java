@@ -68,12 +68,17 @@ final class AssetBundleManager {
     }
 
     /**
-     * The downloaded bundle a cold start boots: the last downloaded one, or the last known good one
-     * when the last downloaded one is missing or unservable. Null when neither can be served, so the
-     * initial bundle boots.
+     * The downloaded bundle a cold start boots, or null to boot the initial bundle.
      */
     AssetBundle downloadedAssetBundleToBoot() {
-        for (String version : new String[] { configuration.getLastDownloadedVersion(), configuration.getLastKnownGoodVersion() }) {
+        // A server rollback to the initial version counts as a download, but that bundle
+        // lives in the app itself, so looking it up would fall through to the withdrawn version.
+        String lastDownloadedVersion = configuration.getLastDownloadedVersion();
+        if (initialAssetBundle.getVersion().equals(lastDownloadedVersion)) {
+            return null;
+        }
+
+        for (String version : new String[] { lastDownloadedVersion, configuration.getLastKnownGoodVersion() }) {
             AssetBundle assetBundle = version == null ? null : downloadedAssetBundleWithVersion(version);
             if (assetBundle != null && assetBundle.isServable()) {
                 return assetBundle;

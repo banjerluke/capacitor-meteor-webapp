@@ -173,7 +173,7 @@ public protocol CapacitorBridge: AnyObject {
         let downloadedAssetBundle = assetBundleManager.downloadedAssetBundleToBoot()
 
         if let lastDownloadedVersion = configuration.lastDownloadedVersion,
-           downloadedAssetBundle?.version != lastDownloadedVersion {
+           (downloadedAssetBundle ?? initialAssetBundle).version != lastDownloadedVersion {
             let fallback = downloadedAssetBundle.map { "last known good version \($0.version)" }
                 ?? "initial bundle"
             logger.warning(

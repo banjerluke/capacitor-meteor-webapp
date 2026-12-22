@@ -224,7 +224,7 @@ All version state is persisted across app launches (iOS: `UserDefaults`, Android
 | Key | Purpose |
 |---|---|
 | `lastSeenInitialVersion` | Detects app store updates -- if the bundled version changes, all downloaded versions and state are wiped |
-| `lastDownloadedVersion` | The version to boot into on next cold start. If its bundle is missing or unusable, the last known good version boots, and the initial bundle only after that |
+| `lastDownloadedVersion` | The version to boot on the next cold start, including the initial version if the server rolled back to it. A missing or unusable download falls back to the last known good version, then the initial bundle |
 | `lastKnownGoodVersion` | The last version where `startupDidComplete()` was called |
 | `blacklistedVersions` | Versions that failed startup twice and should never be downloaded again |
 | `versionsToRetry` | Versions that failed once -- they get one more chance before blacklisting |

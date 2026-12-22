@@ -246,6 +246,24 @@ public class AssetBundleManagerCleanupTest {
     }
 
     @Test
+    public void downloadedAssetBundleToBoot_serverRolledBackToInitialVersion() throws Exception {
+        AssetBundle initialBundle = createInitialBundle();
+        String good = "v-boot-good";
+        WebAppConfiguration configuration = createConfiguration();
+        AssetBundleManager downloader = new AssetBundleManager(context, configuration, versionsDirectory, initialBundle);
+        downloadVersion(downloader, new TestBundleBuilder(good, appId, rootUrl, compatibility)
+            .addAsset("app/main.js", "js", "console.log('good');"));
+        downloader.shutdown();
+        configuration.setLastKnownGoodVersion(good);
+        configuration.setLastDownloadedVersion(initialBundle.getVersion());
+
+        assertNull(
+            "A rollback to the initial version should boot it even with a last known good download",
+            versionToBoot(configuration, initialBundle)
+        );
+    }
+
+    @Test
     public void downloadedAssetBundleToBoot_fallsBackToLastKnownGoodThenInitial() throws Exception {
         String good = "v-boot-good";
         String lastDownloaded = "v-boot-last-downloaded";
@@ -267,6 +285,12 @@ public class AssetBundleManagerCleanupTest {
         downloadVersion(downloader, new TestBundleBuilder(lastDownloaded, appId, rootUrl, compatibility)
             .addAsset("app/main.js", "js", "console.log('last downloaded');"));
         downloader.shutdown();
+        assertEquals(
+            "The last downloaded bundle should boot when both bundles are usable",
+            lastDownloaded,
+            versionToBoot(configuration, initialBundle)
+        );
+
         assertTrue(new File(new File(versionsDirectory, lastDownloaded), "index.html").delete());
         assertEquals(
             "An unusable last downloaded bundle should fall back to the last known good one",
